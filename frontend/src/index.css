@@ -1,0 +1,240 @@
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: Arial, Helvetica, sans-serif;
+    background-color: #636b77; /* Grey background resembling the image */
+    color: #ffffff;
+    min-height: 100vh;
+}
+
+.app-container {
+    width: 100%;
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 10px 20px;
+    display: flex;
+    flex-direction: column;
+}
+
+/* Header */
+.app-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    padding-bottom: 20px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+    margin-bottom: 20px;
+}
+
+.logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.logo svg {
+    display: none; /* Hide icon to match original */
+}
+
+.logo h1 {
+    font-size: 28px;
+    font-weight: normal;
+    font-family: "Times New Roman", Times, serif; /* Give it that classic look */
+    letter-spacing: 1px;
+}
+
+.top-controls {
+    display: flex;
+    gap: 40px;
+    align-items: flex-end;
+}
+
+.input-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.input-group-row {
+    display: flex;
+    gap: 10px;
+}
+
+.input-group label {
+    font-size: 12px;
+    color: #ffffff;
+}
+
+/* Main Layout */
+.main-content {
+    display: flex;
+    gap: 30px;
+}
+
+/* Sidebar */
+.sidebar {
+    width: 120px;
+    display: flex;
+    flex-direction: column;
+}
+
+.sidebar nav {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.nav-btn {
+    background-color: #f0f0f0;
+    color: #000000;
+    border: 1px solid #999;
+    padding: 6px 12px;
+    font-size: 14px;
+    cursor: pointer;
+    text-align: center;
+    border-radius: 0; /* NO RADIUS */
+}
+
+.nav-btn .icon {
+    display: none; /* Hide icon to match original */
+}
+
+.nav-btn:hover {
+    background-color: #e0e0e0;
+}
+
+/* Form Section */
+.form-section {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.insurance-form {
+    flex: 0 0 auto;
+}
+
+.form-columns {
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+}
+
+.form-column {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.form-group {
+    display: flex;
+    align-items: center;
+}
+
+.form-group label {
+    font-size: 11px;
+    color: #ffffff;
+    text-transform: uppercase;
+    width: 120px;
+    text-align: left;
+    margin-right: 10px;
+}
+
+/* Inputs & Buttons */
+input[type="text"],
+input[type="email"],
+input[type="date"] {
+    flex: 1;
+    background-color: #ffffff;
+    border: 1px solid #999;
+    border-radius: 0; /* NO RADIUS */
+    padding: 4px 6px;
+    color: #000000;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 12px;
+    height: 24px;
+}
+
+input[type="text"]:focus,
+input[type="email"]:focus,
+input[type="date"]:focus {
+    outline: 1px solid #000;
+}
+
+.btn {
+    background-color: #f0f0f0;
+    color: #000000;
+    border: 1px solid #999;
+    padding: 4px 12px;
+    font-size: 12px;
+    cursor: pointer;
+    border-radius: 0; /* NO RADIUS */
+}
+
+.btn:hover {
+    background-color: #e0e0e0;
+}
+
+.form-actions {
+    margin-top: 10px;
+    display: flex;
+    justify-content: flex-end;
+}
+
+.btn-save {
+    background-color: #e0e0e0;
+    border: 1px solid #999;
+    color: #000;
+    padding: 4px 40px;
+    border-radius: 0; /* NO RADIUS */
+}
+
+.btn-save:hover {
+    background-color: #d0d0d0;
+}
+
+/* Document Viewer */
+.document-viewer {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.viewer-content {
+    background: #eef2f6;
+    padding: 20px;
+    overflow: auto;
+    color: #000000;
+    width: 100%;
+    max-height: 250px;
+    border: 1px solid #999;
+}
+
+.viewer-content pre {
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 13px;
+    line-height: 1.2;
+    white-space: pre;
+    transform-origin: top left;
+}
+
+.viewer-controls {
+    margin-top: 10px;
+    display: flex;
+    gap: 10px;
+}
+
+.viewer-controls .btn {
+    padding: 4px 16px;
+}
+
+.viewer-controls svg {
+    display: none;
+}
