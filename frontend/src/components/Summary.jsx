@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 
+const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:5555';
+
 const Summary = ({ onExit }) => {
   const [records, setRecords] = useState([]);
   const [displayedRecords, setDisplayedRecords] = useState([]);
@@ -20,7 +22,7 @@ const Summary = ({ onExit }) => {
 
   const fetchRecords = async () => {
     try {
-      const response = await fetch('http://127.0.0.1:5555/api/records');
+      const response = await fetch(`${API_URL}/api/records`);
       if (response.ok) {
         const data = await response.json();
         setRecords(data);
@@ -91,7 +93,7 @@ const Summary = ({ onExit }) => {
 
     try {
       const deletePromises = idsToDelete.map(id => 
-        fetch(`http://127.0.0.1:5555/api/records/${id}`, { method: 'DELETE' })
+        fetch(`${API_URL}/api/records/${id}`, { method: 'DELETE' })
       );
       await Promise.all(deletePromises);
 

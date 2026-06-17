@@ -254,14 +254,6 @@ export const parseOcrText = (text, imageNameStr = '') => {
     // Make the dollar sign optional to catch OCR errors like '520.00' instead of '$520.00'
     const moneyMatches = getMatches(/(?:\$\s*)?\b\d+\.\d{2}\b/, fullText);
 
-    if (moneyMatches.length >= 5) {
-      parsed.pInst = moneyMatches[0].value.replace(/\s/g, '');
-      parsed.pillRate = moneyMatches[1].value.replace(/\s/g, '');
-      parsed.cost = moneyMatches[2].value.replace(/\s/g, '');
-      parsed.shippingCost = moneyMatches[3].value.replace(/\s/g, '');
-      parsed.totalAmt = moneyMatches[4].value.replace(/\s/g, '');
-    }
-
     // 4. Phones & Zips
     const phMatches = getMatches(/\b\d{10}\b/, fullText);
     parsed.phNo1 = phMatches[0] ? phMatches[0].value : '';
@@ -321,59 +313,148 @@ export const parseOcrText = (text, imageNameStr = '') => {
     const dosageMatch = dosageMatches[0];
     if (dosageMatch) {
       parsed.dosage = dosageMatch.value.replace(/\s+/g, ' ').replace(/ MG/i, ' MG');
-      if (moneyMatches[1]) {
-        const betweenDosageAndPill = fullText.substring(dosageMatch.end, moneyMatches[1].index);
-        const tabMatch = betweenDosageAndPill.match(/\b\d+\b/);
+      // Find the first money match positioned after the dosage match
+      const nextMoneyMatch = moneyMatches.find(m => m.index > dosageMatch.end);
+      if (nextMoneyMatch) {
+        const betweenDosageAndMoney = fullText.substring(dosageMatch.end, nextMoneyMatch.index);
+        const tabMatch = betweenDosageAndMoney.match(/\b\d+\b/);
         if (tabMatch) parsed.tablets = tabMatch[0];
+      }
+    }
+
+    // 7.5. Positional Money Fields Heuristics
+    if (moneyMatches.length > 0) {
+      let medIndex = fullText.length;
+      if (dosageMatch) {
+        medIndex = dosageMatch.index;
+      } else if (sexMatches[1]) {
+        medIndex = sexMatches[1].end;
+      }
+
+      // Money matches before the medicine/dosage block
+      const earlyMoney = moneyMatches.filter(m => m.index < medIndex);
+      if (earlyMoney.length > 0) {
+        parsed.pInst = earlyMoney[0].value.replace(/\s/g, '');
+      }
+
+      // Money matches after the medicine/dosage block
+      const lateMoney = moneyMatches.filter(m => m.index >= medIndex);
+      if (lateMoney.length > 0) {
+        parsed.pillRate = lateMoney[0].value.replace(/\s/g, '');
+      }
+      if (lateMoney.length > 1) {
+        parsed.cost = lateMoney[1].value.replace(/\s/g, '');
+      }
+      if (lateMoney.length > 2) {
+        parsed.shippingCost = lateMoney[2].value.replace(/\s/g, '');
+      }
+      if (lateMoney.length > 3) {
+        parsed.totalAmt = lateMoney[3].value.replace(/\s/g, '');
+      }
+    }
+
+    // Extract 'Not Available' / 'Not Given' for cost or totalAmt
+    const trailingNotAvailable = fullText.match(/\b(Not Available|Not Given)\s*$/i);
+    if (trailingNotAvailable) {
+      if (!parsed.totalAmt) {
+        parsed.totalAmt = trailingNotAvailable[1];
       }
     }
 
     // 8. Record No & Customer Name
     const recNoMatch = fullText.match(/^\d+/);
     parsed.recordNo = recNoMatch ? recNoMatch[0] : (index + 1).toString();
+    const nameStart = recNoMatch ? recNoMatch[0].length : 0;
 
+    // Determine the start of the address block
+    let addressStartIdx = -1;
     if (emailMatch) {
-      // Raw block between record-number and the email token
-      const nameStart = recNoMatch ? recNoMatch[0].length : 0;
-      let rawCustomerName = fullText.substring(nameStart, emailMatch.index).trim();
-      // Strip leading non-letter chars (punctuation, stray digits)
-      rawCustomerName = rawCustomerName.replace(/^[^a-zA-Z]+/, '').trim();
-      // Strip trailing digits/special chars that leaked in from OCR
-      rawCustomerName = rawCustomerName.replace(/[0-9@._%-]+\S*\s*$/, '').trim();
-      parsed.customerName = rawCustomerName;
+      const textAfterEmail = fullText.substring(emailMatch.end);
+      const streetNumMatch = textAfterEmail.match(/\b\d{3,5}\b/);
+      if (streetNumMatch) {
+        addressStartIdx = emailMatch.end + streetNumMatch.index;
+      } else {
+        addressStartIdx = emailMatch.end;
+      }
+    } else {
+      // Email is missing. Find first 3-5 digit number after record number
+      const textAfterRecNo = fullText.substring(nameStart);
+      const streetNumMatch = textAfterRecNo.match(/\b\d{3,5}\b/);
+      if (streetNumMatch) {
+        addressStartIdx = nameStart + streetNumMatch.index;
+      } else {
+        addressStartIdx = nameStart;
+      }
     }
 
+    // Extract customerName
+    let nameEndIdx = emailMatch ? emailMatch.index : addressStartIdx;
+    let rawCustomerName = fullText.substring(nameStart, nameEndIdx).trim();
+    rawCustomerName = rawCustomerName.replace(/^[^a-zA-Z]+/, '').trim();
+    rawCustomerName = rawCustomerName.replace(/[0-9@._%-]+\S*\s*$/, '').trim();
+    parsed.customerName = rawCustomerName;
+
     // 9. Address 1 block
-    if (emailMatch && zipMatches[0]) {
-      const textBetween = fullText.substring(emailMatch.end, zipMatches[0].index).trim();
+    let addressEndIdx = -1;
+    if (zipMatches[0]) {
+      addressEndIdx = zipMatches[0].index;
+    } else if (phMatches[0]) {
+      addressEndIdx = phMatches[0].index;
+    } else {
+      const stateMatch = fullText.substring(addressStartIdx).match(/\b[A-Za-z]{2}\b/);
+      if (stateMatch) {
+        addressEndIdx = addressStartIdx + stateMatch.index;
+      }
+    }
+
+    if (addressEndIdx > addressStartIdx) {
+      const textBetween = fullText.substring(addressStartIdx, addressEndIdx).trim();
       const stateMatch = textBetween.match(/\s+([A-Za-z]{2})$/i);
       if (stateMatch) {
         parsed.state1 = stateMatch[1].toUpperCase();
         let beforeState = textBetween.substring(0, stateMatch.index).trim();
         
-        const upperMatch = beforeState.match(/\s+([A-Z\s]{3,})$/);
-        if (upperMatch) {
-          parsed.city1 = upperMatch[1].trim();
-          parsed.resAddress = beforeState.substring(0, upperMatch.index).trim();
+        // Find last street suffix in beforeState
+        const streetSuffixRe = /\b(street|st|avenue|ave|court|ct|road|rd|drive|dr|lane|ln|way|blvd|boulevard|terrace|ter|place|pl|highway|hwy|loop)\b[.,]*/i;
+        let lastSuffixMatch = null;
+        let suffixMatch;
+        const re = new RegExp(streetSuffixRe.source, 'gi');
+        while ((suffixMatch = re.exec(beforeState)) !== null) {
+          lastSuffixMatch = suffixMatch;
+        }
+
+        if (lastSuffixMatch) {
+          const suffixEnd = lastSuffixMatch.index + lastSuffixMatch[0].length;
+          parsed.city1 = beforeState.substring(suffixEnd).trim();
+          parsed.resAddress = beforeState.substring(0, suffixEnd).trim();
         } else {
           const words = beforeState.split(/\s+/);
-          const streetRegex = /street|st|avenue|ave|court|ct|road|rd|drive|dr|lane|ln|way|blvd/i;
-          if (words.length > 2 && streetRegex.test(words[words.length - 2])) {
-            parsed.city1 = words[words.length - 1];
-            parsed.resAddress = words.slice(0, words.length - 1).join(' ');
-          } else if (words.length > 3 && streetRegex.test(words[words.length - 3])) {
-            parsed.city1 = words.slice(-2).join(' ');
-            parsed.resAddress = words.slice(0, words.length - 2).join(' ');
-          } else if (words.length > 1) {
-            parsed.city1 = words[words.length - 1];
-            parsed.resAddress = words.slice(0, words.length - 1).join(' ');
+          if (words.length > 1) {
+            const lastWord = words[words.length - 1];
+            const secondLast = words[words.length - 2];
+            if (words.length > 2 && /^[A-Z]/.test(lastWord) && /^[A-Z]/.test(secondLast)) {
+              parsed.city1 = words.slice(-2).join(' ');
+              parsed.resAddress = words.slice(0, words.length - 2).join(' ');
+            } else {
+              parsed.city1 = lastWord;
+              parsed.resAddress = words.slice(0, words.length - 1).join(' ');
+            }
           } else {
             parsed.resAddress = beforeState;
+            parsed.city1 = '';
           }
         }
       } else {
         parsed.resAddress = textBetween;
       }
+    }
+
+    // Clean up city1
+    if (parsed.city1) {
+      parsed.city1 = parsed.city1.replace(/\b\d{5}\b/g, '').trim();
+      parsed.city1 = parsed.city1.replace(/\b(US|UK|CA|AU|Us)\b/gi, '').trim();
+      parsed.city1 = parsed.city1.replace(/\b[A-Za-z]{2}\b$/g, '').trim();
+      parsed.city1 = parsed.city1.replace(/\s+/g, ' ').trim();
     }
 
     // 10. Height and Weight
@@ -386,22 +467,48 @@ export const parseOcrText = (text, imageNameStr = '') => {
       }
     }
 
-    // 11. Biller / Shipper / City2 / State2 (using substring between bloodGp and zip2)
+    // 11. Biller / Shipper / City2 / State2 (using substring between bloodGp and boolean/policy fields)
     if (bgMatch) {
-      let endIdx = fullText.length;
-      if (zipMatches[1] && zipMatches[1].index > bgMatch.end) endIdx = zipMatches[1].index;
-      else if (parsed.country2 && fullText.indexOf(parsed.country2, bgMatch.end) !== -1) endIdx = fullText.indexOf(parsed.country2, bgMatch.end);
-      else if (parsed.phNo2 && fullText.indexOf(parsed.phNo2, bgMatch.end) !== -1) endIdx = fullText.indexOf(parsed.phNo2, bgMatch.end);
-
-      const textBetween = fullText.substring(bgMatch.end, endIdx).trim();
-      const words = textBetween.split(/\s+/).filter(w => w.length > 0);
+      let secondAddressEndIdx = fullText.length;
       
+      // Find first phone2 match
+      if (parsed.phNo2) {
+        const ph2Idx = fullText.indexOf(parsed.phNo2, bgMatch.end);
+        if (ph2Idx !== -1 && ph2Idx < secondAddressEndIdx) secondAddressEndIdx = ph2Idx;
+      }
+      // Find first YES/NO match after blood group
+      const firstBoolMatchAfterBg = fullText.substring(bgMatch.end).match(/\b(YES|NO)\b/i);
+      if (firstBoolMatchAfterBg) {
+        const boolIdx = bgMatch.end + firstBoolMatchAfterBg.index;
+        if (boolIdx < secondAddressEndIdx) secondAddressEndIdx = boolIdx;
+      }
+      
+      let secondAddressText = fullText.substring(bgMatch.end, secondAddressEndIdx).trim();
+
+      // Extract zip2 (5-digit number)
+      const zip2Match = secondAddressText.match(/\b\d{5}\b/);
+      if (zip2Match) {
+        parsed.zip2 = zip2Match[0];
+        secondAddressText = secondAddressText.replace(zip2Match[0], '').trim();
+      }
+
+      // Extract country2 (US/UK/CA/AU/Us)
+      const country2Match = secondAddressText.match(/\b(US|UK|CA|AU|Us)\b/i);
+      if (country2Match) {
+        parsed.country2 = country2Match[0].toUpperCase();
+        secondAddressText = secondAddressText.replace(country2Match[0], '').trim();
+      }
+
+      // Extract state2 (2-letter word)
+      const state2Match = secondAddressText.match(/\b[A-Za-z]{2}\b/);
+      if (state2Match) {
+        parsed.state2 = state2Match[0].toUpperCase();
+        secondAddressText = secondAddressText.replace(state2Match[0], '').trim();
+      }
+
+      // Remaining is billerName, shipperName, city2
+      const words = secondAddressText.split(/\s+/).filter(w => w.length > 0);
       if (words.length > 0) {
-        const lastWord = words[words.length - 1];
-        if (/^[A-Za-z]{2}$/.test(lastWord)) {
-          parsed.state2 = words.pop().toUpperCase();
-        }
-        
         if (words.length >= 5) {
           parsed.billerName = `${words[0]} ${words[1]}`;
           parsed.shipperName = `${words[2]} ${words[3]}`;
@@ -410,11 +517,24 @@ export const parseOcrText = (text, imageNameStr = '') => {
           parsed.billerName = `${words[0]} ${words[1]}`;
           parsed.shipperName = `${words[2]}`;
           parsed.city2 = `${words[3]}`;
-        } else if (words.length > 0) {
-          const half = Math.ceil(words.length / 2);
-          parsed.billerName = words.slice(0, half).join(' ');
-          parsed.shipperName = words.slice(half).join(' ');
+        } else if (words.length === 3) {
+          parsed.billerName = `${words[0]}`;
+          parsed.shipperName = `${words[1]}`;
+          parsed.city2 = `${words[2]}`;
+        } else if (words.length === 2) {
+          parsed.billerName = `${words[0]}`;
+          parsed.shipperName = `${words[1]}`;
+        } else {
+          parsed.billerName = `${words[0]}`;
         }
+      }
+
+      // Clean up city2
+      if (parsed.city2) {
+        parsed.city2 = parsed.city2.replace(/\b\d{5}\b/g, '').trim();
+        parsed.city2 = parsed.city2.replace(/\b(US|UK|CA|AU|Us)\b/gi, '').trim();
+        parsed.city2 = parsed.city2.replace(/\b[A-Za-z]{2}\b$/g, '').trim();
+        parsed.city2 = parsed.city2.replace(/\s+/g, ' ').trim();
       }
     }
 

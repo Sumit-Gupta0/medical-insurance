@@ -16,51 +16,282 @@
  *
  * Returns an array of { recordNo, bbox:{x0,y0,x1,y1}, lineText }
  */
-export function detectRecordBoundaries(tesseractData) {
-  const { words, lines } = tesseractData;
-  if (!lines || lines.length === 0) return null;
+/**
+ * Detect vertical columns by analyzing word horizontal density projection.
+ */
+function detectColumnSplits(words, pageWidth) {
+  if (!words || words.length === 0) return [];
 
-  const recordStarts = []; // { lineIndex, recordNo, y0 }
+  const numBins = 100;
+  const bins = new Array(numBins).fill(0);
 
-  lines.forEach((line, idx) => {
-    const lineText = line.text.trim();
-    // Match: starts with 1-3 digits OR OCR-typo single letter, then a space + letter
-    const match = lineText.match(/^([0-9]{1,3}|[oOeEsSlI])\s+[A-Za-z]/);
-    if (match) {
-      // Determine if it really looks like a sequence number (not middle of text)
-      const candidate = match[1];
-      const num = parseInt(candidate, 10);
-      // Accept if digit OR if single-letter that maps to digit (ocr typo)
-      const isDigit = /^[0-9]+$/.test(candidate);
-      const isOcrTypo = /^[oOeEsSlI]$/.test(candidate); // 0→o, 6→e/G, 5→s/S, 1→l/I
-      if (isDigit || isOcrTypo) {
-        recordStarts.push({
-          lineIndex: idx,
-          recordNo: isDigit ? num : null,
-          y0: line.bbox.y0,
-          x0: line.bbox.x0,
-          lineText,
-        });
-      }
+  words.forEach(w => {
+    const x0 = Math.max(0, Math.min(numBins - 1, Math.floor((w.bbox.x0 / pageWidth) * numBins)));
+    const x1 = Math.max(0, Math.min(numBins - 1, Math.ceil((w.bbox.x1 / pageWidth) * numBins)));
+    const weight = w.bbox.y1 - w.bbox.y0;
+    for (let i = x0; i <= x1; i++) {
+      bins[i] += weight;
     }
   });
 
-  if (recordStarts.length === 0) return null;
+  // Smooth horizontal projections
+  const smoothed = [...bins];
+  for (let i = 1; i < numBins - 1; i++) {
+    smoothed[i] = (bins[i - 1] + bins[i] + bins[i + 1]) / 3;
+  }
 
-  // Build bounding boxes per record
-  const imageHeight = tesseractData.hocr ? 9999 : (words.length > 0 ? Math.max(...words.map(w => w.bbox.y1)) + 20 : 9999);
+  const splits = [];
+  const threshold = Math.max(...smoothed) * 0.15; // 15% of peak density
+  
+  let inValley = false;
+  let valleyStart = -1;
 
-  const recordBBoxes = recordStarts.map((start, i) => {
-    const nextStart = recordStarts[i + 1];
-    const y1 = nextStart ? nextStart.y0 - 2 : imageHeight;
-    return {
-      recordNo: start.recordNo,
-      bbox: { x0: 0, y0: start.y0, x1: 99999, y1 },
-      lineText: start.lineText,
-    };
+  for (let i = 15; i <= 85; i++) {
+    if (smoothed[i] < threshold) {
+      if (!inValley) {
+        inValley = true;
+        valleyStart = i;
+      }
+    } else {
+      if (inValley) {
+        const valleyCenter = Math.round((valleyStart + i - 1) / 2);
+        splits.push((valleyCenter / numBins) * pageWidth);
+        inValley = false;
+      }
+    }
+  }
+  if (inValley) {
+    const valleyCenter = Math.round((valleyStart + 85) / 2);
+    splits.push((valleyCenter / numBins) * pageWidth);
+  }
+
+  // Filter splits that are too close (at least 20% of page width gap)
+  const finalSplits = [];
+  splits.forEach(s => {
+    if (finalSplits.length === 0 || (s - finalSplits[finalSplits.length - 1]) > pageWidth * 0.2) {
+      finalSplits.push(s);
+    }
   });
 
-  return recordBBoxes;
+  return finalSplits;
+}
+
+/**
+ * Detect record boundaries using Tesseract's word-level bounding boxes.
+ * Handles single-column layouts and multi-column grid layouts dynamically.
+ */
+/**
+ * Detect record boundaries using Tesseract's word-level bounding boxes.
+ * Strategy: Locate sequence numbers (e.g. 1 to 10, or 43 to 51) followed by capitalized names.
+ * Cluster them into columns and sort vertically to compute clean grid box boundaries.
+ */
+export function detectRecordBoundaries(tesseractData) {
+  const { words } = tesseractData;
+  if (!words || words.length === 0) return null;
+
+  // 1. Calculate page dimensions
+  const pageWidth = Math.max(...words.map(w => w.bbox.x1)) + 10;
+  const pageHeight = Math.max(...words.map(w => w.bbox.y1)) + 10;
+
+  console.log(`[LayoutAnalysis] Page dimensions: ${pageWidth}x${pageHeight}. Total words: ${words.length}`);
+
+  // 2. Identify candidate record header anchors
+  // Note: We use Tesseract's natural word ordering (reading order flow) because global sorting
+  // by coordinate thresholds breaks horizontal text reading flow, separating record numbers from names.
+  const candidates = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const text = w.text.trim();
+    
+    // Find numeric prefix or standalone numbers
+    const numMatch = text.match(/^(\d{1,3})(.*)$/);
+    if (!numMatch) continue;
+
+    const num = parseInt(numMatch[1], 10);
+    if (num <= 0 || num > 300) continue; // Skip implausible sequence numbers
+
+    let isFollowedByName = false;
+    const rest = numMatch[2].replace(/[\s.,\-()[\]|\\/]+/g, '').trim();
+
+    // Strategy A: Name is attached directly to the number in the same word (e.g., "43Charlor" or "43.Charlor")
+    if (rest.length >= 2 && /^[a-zA-Z]+$/.test(rest)) {
+      isFollowedByName = true;
+    } else {
+      // Strategy B: Name is in the next few words in reading order
+      for (let j = 1; j <= 3; j++) {
+        if (i + j < words.length) {
+          const nextWord = words[i + j];
+          const nextText = nextWord.text.trim();
+          // Skip common formatting symbols
+          if (/^[\s.,\-()[\]|\\/]+$/.test(nextText)) continue;
+          
+          // Exclude common keywords/states/units to avoid false-positive headers
+          const upperText = nextText.toUpperCase();
+          const blacklist = [
+            'YES', 'NO', 'US', 'UK', 'CA', 'TX', 'GA', 'NY', 'FL', 'IL',
+            'MALE', 'FEMALE', 'NOT', 'AVAILABLE', 'GIVEN', 'COM', 'NET', 'ORG',
+            'AND', 'THE', 'FOR', 'HEIGHT', 'WEIGHT'
+          ];
+          if (blacklist.includes(upperText)) continue;
+
+          // Check if name-like word (letters only, length >= 2)
+          if (/^[a-zA-Z]{2,20}$/.test(nextText)) {
+            isFollowedByName = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (isFollowedByName) {
+      candidates.push({
+        recordNo: num,
+        x: (w.bbox.x0 + w.bbox.x1) / 2,
+        y: (w.bbox.y0 + w.bbox.y1) / 2,
+        bbox: w.bbox,
+        wordIndex: i,
+        text: text
+      });
+    }
+  }
+
+  // Filter duplicates: keep only the first candidate for each unique record number
+  const uniqueCandidates = [];
+  const seenNums = new Set();
+  candidates.forEach(c => {
+    if (!seenNums.has(c.recordNo)) {
+      seenNums.add(c.recordNo);
+      uniqueCandidates.push(c);
+    }
+  });
+
+  console.log(`[LayoutAnalysis] Found ${uniqueCandidates.length} unique record header candidates:`, uniqueCandidates.map(c => `${c.recordNo}(x:${Math.round(c.x)},y:${Math.round(c.y)})`));
+
+  if (uniqueCandidates.length === 0) {
+    console.log('[LayoutAnalysis] No candidate record headers found.');
+    return null;
+  }
+
+  // 3. Sequential Filtering (Dense sliding window of size 30 to remove age/zip/height outliers)
+  let bestStart = 1;
+  let maxCount = 0;
+  const candidateNums = uniqueCandidates.map(c => c.recordNo);
+
+  candidateNums.forEach(startVal => {
+    const count = uniqueCandidates.filter(c => c.recordNo >= startVal && c.recordNo < startVal + 30).length;
+    if (count > maxCount) {
+      maxCount = count;
+      bestStart = startVal;
+    }
+  });
+
+  let activeAnchors = uniqueCandidates;
+  if (maxCount >= 3) {
+    activeAnchors = uniqueCandidates.filter(c => c.recordNo >= bestStart && c.recordNo < bestStart + 30);
+    console.log(`[LayoutAnalysis] Filtered to dense sequence block [${bestStart} - ${bestStart+29}]. Kept ${activeAnchors.length} anchors.`);
+  }
+
+  if (activeAnchors.length === 0) return null;
+
+  // 4. Cluster anchors into columns based on X coordinate
+  const colClusters = [];
+  activeAnchors.sort((a, b) => a.x - b.x);
+
+  activeAnchors.forEach(anchor => {
+    let added = false;
+    for (const col of colClusters) {
+      const avgX = col.reduce((sum, item) => sum + item.x, 0) / col.length;
+      if (Math.abs(anchor.x - avgX) < pageWidth * 0.15) {
+        col.push(anchor);
+        added = true;
+        break;
+      }
+    }
+    if (!added) {
+      colClusters.push([anchor]);
+    }
+  });
+
+  // Sort columns left-to-right by average X coordinate
+  colClusters.sort((colA, colB) => {
+    const avgA = colA.reduce((sum, item) => sum + item.x, 0) / colA.length;
+    const avgB = colB.reduce((sum, item) => sum + item.x, 0) / colB.length;
+    return avgA - avgB;
+  });
+
+  const numColumns = colClusters.length;
+  console.log(`[LayoutAnalysis] Clustered into ${numColumns} columns.`);
+
+  // Assign column index and sort each column vertically (top-to-bottom)
+  const columnsData = colClusters.map((col, colIdx) => {
+    col.sort((a, b) => a.y - b.y);
+    col.forEach(anchor => {
+      anchor.colIdx = colIdx;
+    });
+    const avgX = col.reduce((sum, item) => sum + item.x, 0) / col.length;
+    return { colIdx, avgX, anchors: col };
+  });
+
+  // 5. Compute dynamic bounding box bounds for each cell
+  const allRecordBBoxes = [];
+
+  // Compute column X-splits dynamically
+  const colSplits = [];
+  for (let i = 0; i < numColumns - 1; i++) {
+    colSplits.push((columnsData[i].avgX + columnsData[i + 1].avgX) / 2);
+  }
+
+  columnsData.forEach((colData) => {
+    const { colIdx, anchors } = colData;
+    
+    // Set X bounds for this column
+    const x0 = colIdx === 0 ? 0 : Math.max(0, colSplits[colIdx - 1]);
+    const x1 = colIdx === numColumns - 1 ? pageWidth : Math.min(pageWidth, colSplits[colIdx]);
+
+    anchors.forEach((anchor, rowIdx) => {
+      // Set Y bounds for this cell based on consecutive anchors in this column
+      let y0 = 0;
+      if (rowIdx === 0) {
+        // Start slightly above the header anchor
+        y0 = Math.max(0, anchor.y - 45);
+      } else {
+        const prevAnchor = anchors[rowIdx - 1];
+        y0 = (prevAnchor.y + anchor.y) / 2;
+      }
+
+      let y1 = pageHeight;
+      if (rowIdx < anchors.length - 1) {
+        const nextAnchor = anchors[rowIdx + 1];
+        y1 = (anchor.y + nextAnchor.y) / 2;
+      } else {
+        // Last row extends a bit further down, or up to page height
+        y1 = Math.min(pageHeight, anchor.y + 400);
+      }
+
+      allRecordBBoxes.push({
+        recordNo: anchor.recordNo,
+        bbox: {
+          x0: Math.round(x0),
+          y0: Math.round(y0),
+          x1: Math.round(x1),
+          y1: Math.round(y1)
+        },
+        lineText: anchor.text,
+        colIdx: colIdx,
+        y0_sorting: anchor.y
+      });
+    });
+  });
+
+  // 6. Sort boxes in final reading order: Column-by-column, top-to-bottom
+  allRecordBBoxes.sort((a, b) => {
+    if (a.colIdx !== b.colIdx) return a.colIdx - b.colIdx;
+    return a.y0_sorting - b.y0_sorting;
+  });
+
+  console.log(`[LayoutAnalysis] Calculated ${allRecordBBoxes.length} record cell boxes:`, allRecordBBoxes.map(b => `[Record #${b.recordNo}: col:${b.colIdx}, bbox:(${b.bbox.x0},${b.bbox.y0}) to (${b.bbox.x1},${b.bbox.y1})]`));
+
+  return allRecordBBoxes;
 }
 
 /**

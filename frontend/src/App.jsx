@@ -11,6 +11,8 @@ import {
   sleep,
 } from './utils/documentIntelligence';
 
+const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:5555';
+
 // ─── Helper: crop an image file using bounding box ────────────────────────
 async function cropRecord(imageFile, bbox, imgWidth, imgHeight) {
   return new Promise((resolve, reject) => {
@@ -38,7 +40,7 @@ async function cropRecord(imageFile, bbox, imgWidth, imgHeight) {
 
 // ─── AI extract single record via backend ─────────────────────────────────
 async function extractSingleRecordAI(rawText) {
-  const response = await fetch('http://127.0.0.1:5555/api/extract-ai-single', {
+  const response = await fetch(`${API_URL}/api/extract-ai-single`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rawText }),
@@ -54,7 +56,7 @@ async function extractSingleRecordAI(rawText) {
 // ─── Auto-save to backend ─────────────────────────────────────────────────
 async function autoSaveRecord(record, imageName) {
   try {
-    const res = await fetch('http://127.0.0.1:5555/api/records', {
+    const res = await fetch(`${API_URL}/api/records`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...record, sourceImage: imageName }),
@@ -87,8 +89,8 @@ function App() {
     try {
       const isUpdate = !!formData._id;
       const url = isUpdate
-        ? `http://127.0.0.1:5555/api/records/${formData._id}`
-        : 'http://127.0.0.1:5555/api/records';
+        ? `${API_URL}/api/records/${formData._id}`
+        : `${API_URL}/api/records`;
       const response = await fetch(url, {
         method: isUpdate ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -148,12 +150,19 @@ function App() {
           },
         });
 
-        // ── STEP 3: If AI is OFF — use standard parser on full page text ─────
-        if (!useAI) {
-          setScanProgress('📋 Standard parsing...');
-          // Join all pages into one text block and let parseOcrText split records
+
+        // ── STEP 4: Layout Analysis — detect record boundaries ──────
+        setScanProgress('📐 Analyzing document layout...');
+        const boundaries = detectRecordBoundaries(fullResult.data);
+
+        // Check if this is a multi-column page (any boundary has a column index > 0)
+        const isMultiColumn = boundaries && boundaries.some(b => b.colIdx > 0);
+
+        // If AI is OFF and it is a single-column layout, we can parse the full-page text directly
+        // (which is extremely fast and returns all records without canvas cropping overhead)
+        if (!useAI && !isMultiColumn) {
+          setScanProgress('📋 Standard parsing (Full Page)...');
           let fullText = fullResult.data.text;
-          // Normalize line breaks and mark "Not Available" boundaries
           let normalized = fullText.replace(/[\n\r]+/g, ' ').replace(/\s+/g, ' ');
           normalized = normalized.replace(/Not Available/gi, 'Not Available\n');
           const parsed = parseOcrText(normalized, imageName.replace(/\.[^/.]+$/, ''));
@@ -165,10 +174,6 @@ function App() {
           setCurrentRecordIndex(0);
           continue; // move to next image file
         }
-
-        // ── STEP 4 (AI mode): Layout Analysis — detect record boundaries ──────
-        setScanProgress('📐 Analyzing document layout...');
-        const boundaries = detectRecordBoundaries(fullResult.data);
 
         let recordBBoxes;
         if (boundaries && boundaries.length > 1) {
