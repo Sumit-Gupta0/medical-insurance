@@ -128,6 +128,38 @@ const Summary = ({ onExit }) => {
     }
   };
 
+  const handleDownloadExcel = () => {
+    if (displayedRecords.length === 0) {
+      alert('No records to download!');
+      return;
+    }
+
+    const csvRows = [];
+    
+    // Header row
+    csvRows.push(headers.map(h => `"${h.replace(/"/g, '""')}"`).join(','));
+    
+    // Data rows
+    displayedRecords.forEach(record => {
+      const values = fieldKeys.map(key => {
+        const val = record[key] !== undefined && record[key] !== null ? record[key].toString() : '';
+        return `"${val.replace(/"/g, '""')}"`;
+      });
+      csvRows.push(values.join(','));
+    });
+    
+    // Create Blob and download link (UTF-8 with BOM to ensure Excel opens it correctly)
+    const csvContent = "\uFEFF" + csvRows.join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'medical_insurance_summary.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   const headers = [
     'IMAGE NAME', 'RECORD NO', 'CUSTOMER NAME', 'EMAIL ADDRESS', 'RES_ADDRESS',
     'CITY_1', 'STATE_1', 'ZIP_1', 'PH_NO1', 'COUNTRY_1', 'SEX_1', 'D_BIRTH',
@@ -229,6 +261,7 @@ const Summary = ({ onExit }) => {
         <button style={btnStyle} onClick={handleLast}>Last</button>
         <button style={btnStyle} onClick={handleDeleteClick}>Delete</button>
         <button style={btnStyle}>Update</button>
+        <button style={btnStyle} onClick={handleDownloadExcel}>Download Excel</button>
         <button style={btnStyle} onClick={onExit}>Exit</button>
       </div>
 
