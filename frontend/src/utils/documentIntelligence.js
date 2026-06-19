@@ -77,75 +77,381 @@ function detectColumnSplits(words, pageWidth) {
 }
 
 /**
- * Detect record boundaries using Tesseract's word-level bounding boxes.
- * Handles single-column layouts and multi-column grid layouts dynamically.
+ * Load an image file into canvas and read it as a cv.Mat.
  */
+async function loadImageToMat(imageFile) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(imageFile);
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      URL.revokeObjectURL(url);
+      try {
+        const src = window.cv.imread(canvas);
+        resolve({ src, width: img.width, height: img.height });
+      } catch (err) {
+        reject(err);
+      }
+    };
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+/**
+ * Merge adjacent coordinate peaks within a gap threshold.
+ */
+function mergeLineCoordinates(coords, maxGap) {
+  if (coords.length === 0) return [];
+  coords.sort((a, b) => a - b);
+  
+  const merged = [];
+  let currentGroup = [coords[0]];
+  
+  for (let i = 1; i < coords.length; i++) {
+    const val = coords[i];
+    const prev = coords[i - 1];
+    if (val - prev <= maxGap) {
+      currentGroup.push(val);
+    } else {
+      const avg = currentGroup.reduce((sum, v) => sum + v, 0) / currentGroup.length;
+      merged.push(avg);
+      currentGroup = [val];
+    }
+  }
+  if (currentGroup.length > 0) {
+    const avg = currentGroup.reduce((sum, v) => sum + v, 0) / currentGroup.length;
+    merged.push(avg);
+  }
+  
+  return merged;
+}
+
+/**
+ * Segment page into column/row grid cells using OpenCV morphological line extraction.
+ */
+export async function detectGridUsingOpenCV(imageFile, tesseractData) {
+  if (typeof window === 'undefined' || !window.cv || !window.cv.Mat) {
+    console.warn('[OpenCV] cv is not initialized/loaded yet.');
+    return null;
+  }
+  const cv = window.cv;
+  
+  let srcMatData;
+  try {
+    srcMatData = await loadImageToMat(imageFile);
+  } catch (err) {
+    console.warn('[OpenCV] Failed to load image to cv.Mat:', err.message);
+    return null;
+  }
+  
+  const { src, width, height } = srcMatData;
+  
+  try {
+    let gray = new cv.Mat();
+    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
+    
+    let thresh = new cv.Mat();
+    cv.adaptiveThreshold(gray, thresh, 255, cv.ADAPTIVE_THRESH_MEAN_C, cv.THRESH_BINARY_INV, 15, 2);
+    
+    // Find vertical lines
+    let vertical = thresh.clone();
+    let verticalSize = Math.max(5, Math.round(vertical.rows / 60)); // Robust ~1.6% of page height
+    let verticalStructure = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(1, verticalSize));
+    cv.erode(vertical, vertical, verticalStructure);
+    cv.dilate(vertical, vertical, verticalStructure);
+    
+    // Find horizontal lines
+    let horizontal = thresh.clone();
+    let horizontalSize = Math.max(5, Math.round(horizontal.cols / 60)); // Robust ~1.6% of page width
+    let horizontalStructure = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(horizontalSize, 1));
+    cv.erode(horizontal, horizontal, horizontalStructure);
+    cv.dilate(horizontal, horizontal, horizontalStructure);
+    
+    // X-Projection
+    const xProj = new Array(width).fill(0);
+    for (let c = 0; c < width; c++) {
+      let sum = 0;
+      for (let r = 0; r < height; r++) {
+        if (vertical.ucharPtr(r, c)[0] > 0) {
+          sum++;
+        }
+      }
+      xProj[c] = sum;
+    }
+    
+    // Y-Projection
+    const yProj = new Array(height).fill(0);
+    for (let r = 0; r < height; r++) {
+      let sum = 0;
+      for (let c = 0; c < width; c++) {
+        if (horizontal.ucharPtr(r, c)[0] > 0) {
+          sum++;
+        }
+      }
+      yProj[r] = sum;
+    }
+    
+    gray.delete();
+    thresh.delete();
+    vertical.delete();
+    horizontal.delete();
+    verticalStructure.delete();
+    horizontalStructure.delete();
+    src.delete();
+    
+    const vDividerThreshold = height * 0.35; // 35% — only detect actual printed grid lines, not text-stroke noise
+    const rawVDividers = [];
+    for (let x = 0; x < width; x++) {
+      if (xProj[x] > vDividerThreshold) {
+        rawVDividers.push(x);
+      }
+    }
+    
+    const hDividerThreshold = width * 0.35; // 35% — only detect actual printed horizontal borders
+    const rawHDividers = [];
+    for (let y = 0; y < height; y++) {
+      if (yProj[y] > hDividerThreshold) {
+        rawHDividers.push(y);
+      }
+    }
+    
+    const vDividers = mergeLineCoordinates(rawVDividers, width * 0.05);
+    const hDividers = mergeLineCoordinates(rawHDividers, height * 0.05);
+    
+    console.log('[OpenCV] Merged vertical dividers:', vDividers);
+    console.log('[OpenCV] Merged horizontal dividers:', hDividers);
+    
+    if (vDividers.length === 0) {
+      console.log('[OpenCV] No vertical split lines detected. Falling back.');
+      return null;
+    }
+    
+    const xSplits = [0, ...vDividers, width];
+    xSplits.sort((a, b) => a - b);
+    
+    const ySplits = [0, ...hDividers, height];
+    ySplits.sort((a, b) => a - b);
+    
+    const cells = [];
+    const numColumns = xSplits.length - 1;
+    const numRows = ySplits.length - 1;
+    
+    for (let colIdx = 0; colIdx < numColumns; colIdx++) {
+      for (let rowIdx = 0; rowIdx < numRows; rowIdx++) {
+        const x0 = xSplits[colIdx];
+        const x1 = xSplits[colIdx + 1];
+        const y0 = ySplits[rowIdx];
+        const y1 = ySplits[rowIdx + 1];
+        
+        if ((x1 - x0) < 40 || (y1 - y0) < 40) continue;
+        
+        cells.push({
+          bbox: {
+            x0: Math.round(x0),
+            y0: Math.round(y0),
+            x1: Math.round(x1),
+            y1: Math.round(y1)
+          },
+          colIdx,
+          rowIdx,
+          recordNo: null
+        });
+      }
+    }
+    
+    cells.sort((a, b) => {
+      if (a.colIdx !== b.colIdx) return a.colIdx - b.colIdx;
+      return a.bbox.y0 - b.bbox.y0;
+    });
+    
+    // Map record number from tesseract anchors if provided
+    if (tesseractData && tesseractData.words) {
+      cells.forEach(cell => {
+        const box = cell.bbox;
+        const matchingWords = tesseractData.words.filter(w => {
+          const wx = (w.bbox.x0 + w.bbox.x1) / 2;
+          const wy = (w.bbox.y0 + w.bbox.y1) / 2;
+          return wx >= box.x0 && wx <= box.x1 && wy >= box.y0 && wy <= box.y1;
+        });
+        
+        for (let i = 0; i < matchingWords.length; i++) {
+          const w = matchingWords[i];
+          const text = w.text.trim();
+          const numMatch = text.match(/^(\d{1,3})(.*)$/);
+          if (numMatch) {
+            const num = parseInt(numMatch[1], 10);
+            if (num > 0 && num <= 300) {
+              cell.recordNo = num;
+              break;
+            }
+          }
+        }
+      });
+    }
+    
+    // Fill sequentially
+    for (let i = 0; i < cells.length; i++) {
+      if (!cells[i].recordNo) {
+        if (i > 0 && cells[i - 1].recordNo) {
+          cells[i].recordNo = cells[i - 1].recordNo + 1;
+        } else {
+          cells[i].recordNo = i + 1;
+        }
+      }
+    }
+    
+    return cells;
+  } catch (err) {
+    console.error('[OpenCV] Error during grid detection:', err);
+    return null;
+  }
+}
+
+function isNameLike(text) {
+  if (!text) return false;
+  // Clean word by stripping leading/trailing punctuation and symbols
+  const t = text.replace(/^[\s.,\-()[\]|\\/:_]+/, '').replace(/[\s.,\-()[\]|\\/:_]+$/, '').trim();
+  if (t.length < 2) return false;
+  // Reject numbers/dates/currency
+  if (/^\d+$/.test(t) || /^\d{2}\/\d{2}\/\d{4}$/.test(t) || /^\$\d+/.test(t)) return false;
+  
+  const upper = t.toUpperCase();
+  const blacklist = [
+    'YES', 'NO', 'US', 'UK', 'CA', 'TX', 'GA', 'NY', 'FL', 'IL',
+    'MALE', 'FEMALE', 'NOT', 'AVAILABLE', 'GIVEN', 'COM', 'NET', 'ORG',
+    'AND', 'THE', 'FOR', 'HEIGHT', 'WEIGHT', 'TOTAL', 'AMT', 'REMARK'
+  ];
+  if (blacklist.includes(upper)) return false;
+  
+  // As long as it contains some letters, it is name-like (handles OCR typos like B4RRY)
+  return /[a-zA-Z]/.test(t);
+}
+
 /**
  * Detect record boundaries using Tesseract's word-level bounding boxes.
- * Strategy: Locate sequence numbers (e.g. 1 to 10, or 43 to 51) followed by capitalized names.
- * Cluster them into columns and sort vertically to compute clean grid box boundaries.
+ * Handles single-column layouts and multi-column grid layouts dynamically.
+ * Attempts OpenCV-based grid line detection first.
  */
-export function detectRecordBoundaries(tesseractData) {
+// Helper to reconstruct words from blocks if they are not pre-populated
+function getWordsFromBlocks(blocks) {
+  if (!blocks) return [];
+  const words = [];
+  blocks.forEach(block => {
+    if (block.paragraphs) {
+      block.paragraphs.forEach(para => {
+        if (para.lines) {
+          para.lines.forEach((line) => {
+            if (line.words) {
+              line.words.forEach((word, indexInLine) => {
+                word.indexInLine = indexInLine;
+                word.totalWordsInLine = line.words.length;
+                words.push(word);
+              });
+            }
+          });
+        }
+      });
+    }
+  });
+  return words;
+}
+
+/**
+ * Detect record boundaries using Tesseract's word-level bounding boxes.
+ * Handles single-column layouts and multi-column grid layouts dynamically.
+ * Attempts OpenCV-based grid line detection first.
+ */
+export async function detectRecordBoundaries(tesseractData, imageFile) {
+  // Reconstruct words from blocks if missing or empty
+  if ((!tesseractData.words || tesseractData.words.length === 0) && tesseractData.blocks) {
+    tesseractData.words = getWordsFromBlocks(tesseractData.blocks);
+  }
+
+  // 1. Attempt OpenCV-based physical line segmentation
+  if (imageFile) {
+    try {
+      const openCvBBoxes = await detectGridUsingOpenCV(imageFile, tesseractData);
+      if (openCvBBoxes && openCvBBoxes.length > 0) {
+        console.log(`[LayoutAnalysis] OpenCV successfully segmented ${openCvBBoxes.length} cells.`);
+        return openCvBBoxes;
+      }
+    } catch (cvErr) {
+      console.warn('[LayoutAnalysis] OpenCV segmented grid retrieval failed. Falling back to text anchors:', cvErr.message);
+    }
+  }
+
+  // 2. Fallback to text anchors (Header-Anchor clustering)
   const { words } = tesseractData;
   if (!words || words.length === 0) return null;
 
-  // 1. Calculate page dimensions
   const pageWidth = Math.max(...words.map(w => w.bbox.x1)) + 10;
   const pageHeight = Math.max(...words.map(w => w.bbox.y1)) + 10;
 
   console.log(`[LayoutAnalysis] Page dimensions: ${pageWidth}x${pageHeight}. Total words: ${words.length}`);
 
-  // 2. Identify candidate record header anchors
-  // Note: We use Tesseract's natural word ordering (reading order flow) because global sorting
-  // by coordinate thresholds breaks horizontal text reading flow, separating record numbers from names.
+  // Identify candidate record anchors (both Primary numbers and Secondary misreads)
   const candidates = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     const text = w.text.trim();
     
-    // Find numeric prefix or standalone numbers
-    const numMatch = text.match(/^(\d{1,3})(.*)$/);
-    if (!numMatch) continue;
+    // Heuristic 1: Must be near the start of its line
+    if (w.indexInLine > 1) continue;
 
-    const num = parseInt(numMatch[1], 10);
-    if (num <= 0 || num > 300) continue; // Skip implausible sequence numbers
-
+    // Clean text by stripping leading/trailing non-alphanumeric chars (e.g. .2 or 3.)
+    const cleanedText = text.replace(/^[^a-zA-Z\d]+/, '').replace(/[^a-zA-Z\d]+$/, '').trim();
+    if (cleanedText.length === 0) continue;
+    
+    // Heuristic 2: For primary numeric anchors, must be strictly 1-3 digits (no dates/currency/policies)
+    const isPrimaryNum = /^\d{1,3}$/.test(cleanedText);
+    let isPrimary = false;
+    let recordNo = null;
+    
+    if (isPrimaryNum) {
+      recordNo = parseInt(cleanedText, 10);
+      if (recordNo > 0 && recordNo <= 300) {
+        isPrimary = true;
+      }
+    }
+    
+    // If not primary, check if it's a single-char potential misread (like 'e', 'o', 's', 'l', 'i', '*', '?')
+    const isPotentialSecondary = !isPrimary && (cleanedText.length === 1 && /^[a-zA-Z?*]$/.test(cleanedText));
+    
+    if (!isPrimary && !isPotentialSecondary) continue;
+    
+    // Check if followed by a name-like word
     let isFollowedByName = false;
-    const rest = numMatch[2].replace(/[\s.,\-()[\]|\\/]+/g, '').trim();
-
-    // Strategy A: Name is attached directly to the number in the same word (e.g., "43Charlor" or "43.Charlor")
-    if (rest.length >= 2 && /^[a-zA-Z]+$/.test(rest)) {
-      isFollowedByName = true;
-    } else {
-      // Strategy B: Name is in the next few words in reading order
-      for (let j = 1; j <= 3; j++) {
-        if (i + j < words.length) {
-          const nextWord = words[i + j];
-          const nextText = nextWord.text.trim();
-          // Skip common formatting symbols
-          if (/^[\s.,\-()[\]|\\/]+$/.test(nextText)) continue;
-          
-          // Exclude common keywords/states/units to avoid false-positive headers
-          const upperText = nextText.toUpperCase();
-          const blacklist = [
-            'YES', 'NO', 'US', 'UK', 'CA', 'TX', 'GA', 'NY', 'FL', 'IL',
-            'MALE', 'FEMALE', 'NOT', 'AVAILABLE', 'GIVEN', 'COM', 'NET', 'ORG',
-            'AND', 'THE', 'FOR', 'HEIGHT', 'WEIGHT'
-          ];
-          if (blacklist.includes(upperText)) continue;
-
-          // Check if name-like word (letters only, length >= 2)
-          if (/^[a-zA-Z]{2,20}$/.test(nextText)) {
-            isFollowedByName = true;
-            break;
-          }
+    for (let j = 1; j <= 3; j++) {
+      if (i + j < words.length) {
+        const nextWord = words[i + j];
+        if (isNameLike(nextWord.text)) {
+          isFollowedByName = true;
+          break;
         }
       }
     }
-
-    if (isFollowedByName) {
+    
+    // Check if there is an email address within the next 10 words
+    let hasEmailNear = false;
+    for (let j = 1; j <= 10; j++) {
+      if (i + j < words.length) {
+        const wordText = words[i + j].text;
+        if (wordText.includes('@') || /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/i.test(wordText) || /\.(com|net|org)\b/i.test(wordText)) {
+          hasEmailNear = true;
+          break;
+        }
+      }
+    }
+    
+    if (isFollowedByName && hasEmailNear) {
       candidates.push({
-        recordNo: num,
+        recordNo: recordNo,
+        isPrimary: isPrimary,
         x: (w.bbox.x0 + w.bbox.x1) / 2,
         y: (w.bbox.y0 + w.bbox.y1) / 2,
         bbox: w.bbox,
@@ -155,49 +461,21 @@ export function detectRecordBoundaries(tesseractData) {
     }
   }
 
-  // Filter duplicates: keep only the first candidate for each unique record number
-  const uniqueCandidates = [];
+  // Filter primary duplicates
+  const primaryAnchors = candidates.filter(c => c.isPrimary);
+  const uniquePrimary = [];
   const seenNums = new Set();
-  candidates.forEach(c => {
+  primaryAnchors.forEach(c => {
     if (!seenNums.has(c.recordNo)) {
       seenNums.add(c.recordNo);
-      uniqueCandidates.push(c);
+      uniquePrimary.push(c);
     }
   });
 
-  console.log(`[LayoutAnalysis] Found ${uniqueCandidates.length} unique record header candidates:`, uniqueCandidates.map(c => `${c.recordNo}(x:${Math.round(c.x)},y:${Math.round(c.y)})`));
-
-  if (uniqueCandidates.length === 0) {
-    console.log('[LayoutAnalysis] No candidate record headers found.');
-    return null;
-  }
-
-  // 3. Sequential Filtering (Dense sliding window of size 30 to remove age/zip/height outliers)
-  let bestStart = 1;
-  let maxCount = 0;
-  const candidateNums = uniqueCandidates.map(c => c.recordNo);
-
-  candidateNums.forEach(startVal => {
-    const count = uniqueCandidates.filter(c => c.recordNo >= startVal && c.recordNo < startVal + 30).length;
-    if (count > maxCount) {
-      maxCount = count;
-      bestStart = startVal;
-    }
-  });
-
-  let activeAnchors = uniqueCandidates;
-  if (maxCount >= 3) {
-    activeAnchors = uniqueCandidates.filter(c => c.recordNo >= bestStart && c.recordNo < bestStart + 30);
-    console.log(`[LayoutAnalysis] Filtered to dense sequence block [${bestStart} - ${bestStart+29}]. Kept ${activeAnchors.length} anchors.`);
-  }
-
-  if (activeAnchors.length === 0) return null;
-
-  // 4. Cluster anchors into columns based on X coordinate
+  // Sort primary anchors by X to cluster into columns
+  uniquePrimary.sort((a, b) => a.x - b.x);
   const colClusters = [];
-  activeAnchors.sort((a, b) => a.x - b.x);
-
-  activeAnchors.forEach(anchor => {
+  uniquePrimary.forEach(anchor => {
     let added = false;
     for (const col of colClusters) {
       const avgX = col.reduce((sum, item) => sum + item.x, 0) / col.length;
@@ -212,47 +490,194 @@ export function detectRecordBoundaries(tesseractData) {
     }
   });
 
-  // Sort columns left-to-right by average X coordinate
+  // Filter out noise clusters (stray numbers falsely detected as anchors)
+  let validColClusters = [];
+  if (colClusters.length > 0) {
+    const maxClusterSize = Math.max(...colClusters.map(c => c.length));
+    // A valid column should have a reasonable number of anchors compared to the largest column
+    // Minimum 2 anchors to be considered a separate column, unless it's the only one
+    validColClusters = colClusters.filter(c => c.length >= Math.max(2, maxClusterSize * 0.3));
+    
+    if (validColClusters.length === 0) {
+      // Fallback: keep the largest cluster if all are too small
+      validColClusters.push(colClusters.reduce((prev, curr) => (prev.length > curr.length) ? prev : curr));
+    }
+  }
+
   colClusters.sort((colA, colB) => {
     const avgA = colA.reduce((sum, item) => sum + item.x, 0) / colA.length;
     const avgB = colB.reduce((sum, item) => sum + item.x, 0) / colB.length;
     return avgA - avgB;
   });
 
-  const numColumns = colClusters.length;
-  console.log(`[LayoutAnalysis] Clustered into ${numColumns} columns.`);
+  // ─── Single-Column line-based layout segmentation fallback ──────────────
+  const isMultiColumnLayout = uniquePrimary.length > 0 && validColClusters.length > 1;
 
-  // Assign column index and sort each column vertically (top-to-bottom)
-  const columnsData = colClusters.map((col, colIdx) => {
-    col.sort((a, b) => a.y - b.y);
-    col.forEach(anchor => {
-      anchor.colIdx = colIdx;
-    });
-    const avgX = col.reduce((sum, item) => sum + item.x, 0) / col.length;
-    return { colIdx, avgX, anchors: col };
+  // ─── Single-Column layout logic ───────────────────────────────────────────
+  if (!isMultiColumnLayout) {
+    console.log(`[LayoutAnalysis] Detected Single-Column Layout. Anchors: ${uniquePrimary.length}`);
+    console.log('[LayoutAnalysis] Segmenting using Available/Given endings.');
+    const allLines = [];
+    if (tesseractData.blocks) {
+      tesseractData.blocks.forEach(block => {
+        if (block.paragraphs) {
+          block.paragraphs.forEach(para => {
+            if (para.lines) {
+              para.lines.forEach(line => {
+                allLines.push(line);
+              });
+            }
+          });
+        }
+      });
+    }
+
+    if (allLines.length > 0) {
+      const records = [];
+      let currentRecordLines = [];
+      for (let i = 0; i < allLines.length; i++) {
+        const line = allLines[i];
+        currentRecordLines.push(line);
+        if (/available|given/i.test(line.text)) {
+          records.push(currentRecordLines);
+          currentRecordLines = [];
+        }
+      }
+      if (currentRecordLines.length > 0) {
+        records.push(currentRecordLines);
+      }
+
+      if (records.length > 0) {
+        const allRecordBBoxes = [];
+        records.forEach((recLines, idx) => {
+          const y0 = Math.max(0, recLines[0].bbox.y0 - 10);
+          const y1 = Math.min(pageHeight, recLines[recLines.length - 1].bbox.y1 + 10);
+          
+          let recordNo = null;
+          const firstLineText = recLines[0].text.trim();
+          const cleanFirstLineText = firstLineText.replace(/^[^a-zA-Z\d]+/, '');
+          const numMatch = cleanFirstLineText.match(/^(\d{1,3})\b/);
+          if (numMatch) {
+            recordNo = parseInt(numMatch[1], 10);
+          } else {
+            recordNo = idx + 1;
+          }
+
+          allRecordBBoxes.push({
+            recordNo: recordNo,
+            bbox: {
+              x0: 0,
+              y0: Math.round(y0),
+              x1: Math.round(pageWidth),
+              y1: Math.round(y1)
+            },
+            lineText: firstLineText,
+            colIdx: 0,
+            y0_sorting: y0
+          });
+        });
+
+        console.log(`[LayoutAnalysis] Generated ${allRecordBBoxes.length} single-column record boxes.`);
+        return allRecordBBoxes;
+      }
+    }
+  }
+
+  // ─── Multi-Column layout propagation logic ──────────────────────────────
+  if (uniquePrimary.length === 0) {
+    console.log('[LayoutAnalysis] No solid primary numeric record anchors found in multi-column check.');
+    return null;
+  }
+
+  // Sort columns left-to-right
+  validColClusters.sort((colA, colB) => {
+    const avgA = colA.reduce((sum, item) => sum + item.x, 0) / colA.length;
+    const avgB = colB.reduce((sum, item) => sum + item.x, 0) / colB.length;
+    return avgA - avgB;
   });
 
-  // 5. Compute dynamic bounding box bounds for each cell
-  const allRecordBBoxes = [];
+  // Assign secondary anchors to closest column
+  const secondaryAnchors = candidates.filter(c => !c.isPrimary);
+  secondaryAnchors.forEach(sec => {
+    let bestColIdx = -1;
+    let minDistance = Infinity;
+    validColClusters.forEach((col, colIdx) => {
+      const avgX = col.reduce((sum, item) => sum + item.x, 0) / col.length;
+      const dist = Math.abs(sec.x - avgX);
+      if (dist < minDistance && dist < pageWidth * 0.15) {
+        minDistance = dist;
+        bestColIdx = colIdx;
+      }
+    });
+    if (bestColIdx !== -1) {
+      sec.colIdx = bestColIdx;
+    }
+  });
 
+  // Merge and sort vertically
+  const columnsData = validColClusters.map((col, colIdx) => {
+    const colSecondary = secondaryAnchors.filter(sec => sec.colIdx === colIdx);
+    const allAnchorsInCol = [...col, ...colSecondary];
+    allAnchorsInCol.sort((a, b) => a.y - b.y);
+    return { colIdx, anchors: allAnchorsInCol };
+  });
+
+  // Propagate record numbers sequentially to fill missing (null) values in each column
+  columnsData.forEach((colData, colIdx) => {
+    const anchors = colData.anchors;
+    if (anchors.length === 0) return;
+    
+    let firstKnownIdx = -1;
+    for (let i = 0; i < anchors.length; i++) {
+      if (anchors[i].recordNo !== null) {
+        firstKnownIdx = i;
+        break;
+      }
+    }
+    
+    if (firstKnownIdx !== -1) {
+      for (let i = firstKnownIdx - 1; i >= 0; i--) {
+        anchors[i].recordNo = anchors[i + 1].recordNo - 1;
+      }
+      for (let i = firstKnownIdx + 1; i < anchors.length; i++) {
+        if (anchors[i].recordNo === null) {
+          anchors[i].recordNo = anchors[i - 1].recordNo + 1;
+        }
+      }
+    } else {
+      let startNo = 1;
+      if (colIdx > 0) {
+        const prevCol = columnsData[colIdx - 1];
+        if (prevCol.anchors.length > 0) {
+          startNo = prevCol.anchors[prevCol.anchors.length - 1].recordNo + 1;
+        }
+      }
+      anchors.forEach((anchor, idx) => {
+        anchor.recordNo = startNo + idx;
+      });
+    }
+  });
+
+  // Build bounding boxes
+  const allRecordBBoxes = [];
+  const numColumns = columnsData.length;
+  
   // Compute column X-splits dynamically
   const colSplits = [];
   for (let i = 0; i < numColumns - 1; i++) {
-    colSplits.push((columnsData[i].avgX + columnsData[i + 1].avgX) / 2);
+    const avgX_next = columnsData[i + 1].anchors.reduce((sum, item) => sum + item.x, 0) / columnsData[i + 1].anchors.length;
+    // Split just before the next column starts (e.g., 2% of page width before the next anchor)
+    colSplits.push(Math.max(0, avgX_next - (pageWidth * 0.02)));
   }
 
   columnsData.forEach((colData) => {
     const { colIdx, anchors } = colData;
-    
-    // Set X bounds for this column
     const x0 = colIdx === 0 ? 0 : Math.max(0, colSplits[colIdx - 1]);
     const x1 = colIdx === numColumns - 1 ? pageWidth : Math.min(pageWidth, colSplits[colIdx]);
 
     anchors.forEach((anchor, rowIdx) => {
-      // Set Y bounds for this cell based on consecutive anchors in this column
       let y0 = 0;
       if (rowIdx === 0) {
-        // Start slightly above the header anchor
         y0 = Math.max(0, anchor.y - 45);
       } else {
         const prevAnchor = anchors[rowIdx - 1];
@@ -264,7 +689,6 @@ export function detectRecordBoundaries(tesseractData) {
         const nextAnchor = anchors[rowIdx + 1];
         y1 = (anchor.y + nextAnchor.y) / 2;
       } else {
-        // Last row extends a bit further down, or up to page height
         y1 = Math.min(pageHeight, anchor.y + 400);
       }
 
@@ -283,7 +707,7 @@ export function detectRecordBoundaries(tesseractData) {
     });
   });
 
-  // 6. Sort boxes in final reading order: Column-by-column, top-to-bottom
+  // Sort in final reading order: Column-by-column, top-to-bottom
   allRecordBBoxes.sort((a, b) => {
     if (a.colIdx !== b.colIdx) return a.colIdx - b.colIdx;
     return a.y0_sorting - b.y0_sorting;
@@ -446,7 +870,7 @@ export function validateAndRemark(record, tesseractWords = []) {
         case 'namePHolder':
         case 'city1':
         case 'city2':
-          invalid = !/^[a-zA-Z.\s]+$/.test(val);
+          invalid = !/^[a-zA-Z.'\-\s&]+$/.test(val);
           break;
         case 'stmName':
           invalid = /@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(val);
@@ -470,7 +894,8 @@ export function validateAndRemark(record, tesseractWords = []) {
           break;
         case 'phNo1':
         case 'phNo2':
-          invalid = !/^\d{7,10}$/.test(val);
+          const digitsOnly = val.replace(/[\s()\-]/g, '');
+          invalid = !/^\d{7,11}$/.test(digitsOnly);
           break;
         default:
           break;
@@ -487,10 +912,14 @@ export function validateAndRemark(record, tesseractWords = []) {
   const totalIssues = issues.length;
   const isRejected = totalIssues >= 4;
 
-  let remarkParts = issues.map(i => i.remark);
-  if (isRejected) remarkParts.push('REJECT');
-
-  const remark = remarkParts.length === 0 ? 'Available' : remarkParts.join(', ');
+  let remark = '';
+  if (isRejected) {
+    remark = 'REJECT';
+  } else if (totalIssues === 0) {
+    remark = 'Available';
+  } else {
+    remark = issues.map(i => i.remark).join(', ');
+  }
   const confidenceMap = tesseractWords.length > 0 ? buildConfidenceMap(record, tesseractWords) : {};
 
   // Tag low-confidence fields (below 70%)

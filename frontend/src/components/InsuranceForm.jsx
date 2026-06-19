@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { validateRecord } from '../utils/parser';
 
-const InsuranceForm = ({ onSubmit, isLoading, initialData, recordIndex, totalRecords, onNext, onPrev }) => {
+const InsuranceForm = ({ onSubmit, isLoading, initialData, recordIndex, totalRecords, onNext, onPrev, extractedRecords = [], onSelectRecord }) => {
   const [formData, setFormData] = useState({
     imageName: '', emailAddress: '', state1: '', country1: '', height: '', billerName: '',
     state2: '', phNo2: '', pastSurg: '', policyNo: '', namePHolder: '', dob: '',
@@ -33,6 +33,7 @@ const InsuranceForm = ({ onSubmit, isLoading, initialData, recordIndex, totalRec
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+
       {totalRecords > 1 && (
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#e0e0e0', padding: '5px 10px', color: '#000', border: '1px solid #999' }}>
           <span>Extracted Records ({recordIndex + 1} of {totalRecords})</span>

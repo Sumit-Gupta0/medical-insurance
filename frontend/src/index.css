@@ -199,6 +199,38 @@ input[type="date"]:focus {
     background-color: #d0d0d0;
 }
 
+/* OCR Raw Text Section */
+.ocr-text-section {
+    margin-top: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ocr-text-title {
+    color: #ffffff;
+    font-size: 18px;
+    font-weight: bold;
+    margin: 0;
+    font-family: Arial, Helvetica, sans-serif;
+}
+
+.ocr-text-box {
+    width: 100%;
+    height: 180px;
+    background-color: #1a1a1a;
+    color: #00e676;
+    padding: 16px;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 16px;
+    font-weight: bold;
+    border: 1px solid #7f7f7f;
+    line-height: 1.5;
+    resize: none;
+    outline: none;
+    overflow-y: auto;
+}
+
 /* Document Viewer */
 .document-viewer {
     margin-top: 10px;
@@ -238,3 +270,87 @@ input[type="date"]:focus {
 .viewer-controls svg {
     display: none;
 }
+
+/* Extracted Data Grid Layout (At the bottom) */
+.extracted-data-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 16px;
+    width: 100%;
+}
+
+.extracted-card-box {
+    background-color: #4b5360; /* Slate-grey background resembling the image */
+    border: 2px solid transparent;
+    padding: 12px 15px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    color: #ffffff;
+    border-radius: 0; /* Match rest of the app's clean flat borders */
+}
+
+.extracted-card-box:hover {
+    background-color: #555e6c;
+}
+
+.extracted-card-box.active {
+    border: 2px solid #00e676; /* Glowing green border like the image */
+    box-shadow: 0 0 12px rgba(0, 230, 118, 0.4);
+}
+
+.extracted-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+}
+
+.extracted-card-num {
+    font-size: 16px;
+    font-weight: bold;
+    color: #00e676; /* Green record number */
+}
+
+.extracted-card-content {
+    background-color: #2b303b; /* Dark terminal box background */
+    color: #00e676; /* Green OCR text */
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 15px; /* Increased font-size to look big and clear */
+    line-height: 1.45; /* Expanded line height */
+    white-space: pre-wrap; /* Preserve physical newlines */
+    word-break: break-all;
+    padding: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    max-height: 250px;
+    overflow-y: auto;
+    text-align: left;
+}
+
+.status-badge {
+    font-size: 10px;
+    padding: 2px 8px;
+    text-transform: uppercase;
+    font-weight: bold;
+    border-radius: 2px;
+    display: inline-block;
+    text-align: center;
+}
+
+.status-badge.pass {
+    background-color: #00c853;
+    color: #ffffff;
+}
+
+.status-badge.warning {
+    background-color: #ffd600;
+    color: #000000;
+}
+
+.status-badge.reject {
+    background-color: #d50000;
+    color: #ffffff;
+}
+

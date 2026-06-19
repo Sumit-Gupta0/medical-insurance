@@ -74,7 +74,7 @@ Required JSON keys:
   "city1": "City of residence (e.g. OAK PARK)",
   "state1": "2-letter state code (e.g. CA)",
   "zip1": "5-digit zip code of residence",
-  "phNo1": "10-digit primary phone number",
+  "phNo1": "Primary phone number — preserve EXACTLY as it appears in the text including parentheses, hyphens, and spaces (e.g. (817) 416-8858, (903) 667-3845). Do NOT strip formatting.",
   "dBirth": "Date of birth in MM/DD/YYYY",
   "height": "Height as a number",
   "weight": "Weight as a number",
@@ -86,7 +86,7 @@ Required JSON keys:
   "zip2": "5-digit zip code for city2",
   "country1": "Country 1 (e.g. US)",
   "country2": "Country 2 (e.g. US)",
-  "phNo2": "10-digit secondary phone number",
+  "phNo2": "Secondary phone number — preserve EXACTLY as it appears in the text including parentheses, hyphens, and spaces (e.g. (817) 416-8858). Do NOT strip formatting.",
   "alcoholic": "YES or NO",
   "smoker": "YES or NO",
   "pastSurg": "YES or NO",
@@ -96,8 +96,8 @@ Required JSON keys:
   "dbLifeAssure": "Date B Life Assure in MM/DD/YYYY",
   "pInst": "Premium installment amount (e.g. $250.00)",
   "namePHolder": "Policy holder name",
-  "stmName": "STM name (a person's name, NOT an email)",
-  "stmCode": "STM code — preserve exactly as found (e.g. BaX_01aCp_7047)",
+  "stmName": "STM name — a person's name that appears BEFORE the STM code (e.g. 'Tammy Wright', 'Thomas F. LeBlanc', 'lisa sailer'). NOT an email. Does NOT include the code.",
+  "stmCode": "STM code — the full alphanumeric code that appears after the STM name. May contain letters, digits, and underscores (e.g. 'BaX 0OlaCp 12166', 'BaX_01aCp_22612', 'BaX 0laCp 7043'). Preserve EXACTLY as found.",
   "dob": "Second date of birth in MM/DD/YYYY",
   "sex1": "MALE or FEMALE",
   "sex2": "MALE or FEMALE (second occurrence)",
@@ -118,6 +118,11 @@ CRITICAL RULES:
 3. Preserve policy numbers and STM codes character-for-character.
 4. Separate city1 from resAddress — the city is a standalone word, not part of the street address.
 5. Do not include zip or state codes inside city1 or city2 fields.
+6. PHONE NUMBERS: Always copy the phone number EXACTLY as written in the text — keep parentheses ( ), hyphens -, and spaces intact. Example: if text has "(817) 416-8858", phNo1 must be "(817) 416-8858" not "8174168858" or any other format.
+7. POLICY NUMBER patterns vary. Look for: Yt_17-Un-XXXX, Yt_i7-Un-XXXX, Yt_i7Un-XXXX, N12aXp762, RnM-094_XXXX, yWzX_092 — any alphanumeric code after the last YES/NO block and before the date is likely the policy number.
+8. BLOOD GROUP: If OCR shows "A +" or "AB +" with a space before the sign, normalize by removing the space: "A+", "AB+". Always output without internal spaces.
+9. BOOLEAN FIELDS: The 5 YES/NO values appear in this order in the image: alcoholic, smoker, pastSurg, diabetic, allergiesed. Map them in exactly that sequence.
+10. STM NAME comes BEFORE STM CODE. STM NAME is a person's name. STM CODE is the alphanumeric code like BaX_01aCp_7043 or BaX 0laCp 7043.
 `;
 
 // ─── Single-Record AI Extraction ───────────────────────────────────────────

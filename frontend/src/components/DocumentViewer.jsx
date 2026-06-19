@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-const DocumentViewer = ({ imageUrl }) => {
+const DocumentViewer = ({ imageUrl, showImageNav, currentImageIndex, totalImages, onPrevImage, onNextImage }) => {
   const [zoom, setZoom] = useState(1);
   const ZOOM_STEP = 0.15;
   const MAX_ZOOM = 2.5;
@@ -36,6 +36,19 @@ const DocumentViewer = ({ imageUrl }) => {
         <button type="button" className="btn btn-small" onClick={handleZoomOut}>
           Zoom out
         </button>
+        {showImageNav && (
+          <div style={{ display: 'inline-flex', alignItems: 'center', marginLeft: '15px', gap: '8px' }}>
+            <button type="button" className="btn btn-small" onClick={onPrevImage} disabled={currentImageIndex === 0}>
+              Prev Image
+            </button>
+            <span style={{ color: '#fff', fontSize: '13px', minWidth: '85px', textAlign: 'center' }}>
+              Image {currentImageIndex + 1} of {totalImages}
+            </span>
+            <button type="button" className="btn btn-small" onClick={onNextImage} disabled={currentImageIndex === totalImages - 1}>
+              Next Image
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
